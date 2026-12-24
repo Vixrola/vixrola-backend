@@ -15,7 +15,8 @@ BASE=Path(__file__).resolve().parent
 ROOT=Path(tempfile.mkdtemp(prefix="vixrola-media-",dir=os.environ.get("VIX_TEMP_DIR", tempfile.gettempdir())))
 MAX=50*1024*1024
 LOG=logging.getLogger("uvicorn.error")
-DIAGNOSTIC_VERSION="2026-12-24-v3"
+DIAGNOSTIC_VERSION="2026-12-24-v4"
+FORMAT_SELECTOR="best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
 TTL=600
 LOCK=threading.Lock()
 SLOTS=threading.BoundedSemaphore(2)
@@ -144,7 +145,7 @@ def extract(url, extractor, folder):
          "--socket-timeout","8","--retries","0","--fragment-retries","0",
          "--extractor-retries","0","--max-filesize","50M",
          "--match-filters","!is_live & duration <=? 600",
-         "--format","best[ext=mp4][vcodec!=none][acodec!=none]",
+         "--format",FORMAT_SELECTOR,"--merge-output-format","mp4",
          "--downloader","native","--no-progress","--no-mtime","--no-simulate","--output",dest,"--",url]
     env={k:v for k,v in os.environ.items() if k in ("PATH","LANG","LC_ALL","SYSTEMROOT","SSL_CERT_FILE","SSL_CERT_DIR")}
     try:

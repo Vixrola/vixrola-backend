@@ -1,0 +1,60 @@
+import unittest, tempfile, os
+from pathlib import Path
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+import app
+URLS={
+ "instagram":"https://www.instagram.com/reel/TEST123/",
+ "facebook":"https://www.facebook.com/reel/123456789/",
+ "tiktok":"https://www.tiktok.com/@creator/video/123456789",
+ "twitter":"https://x.com/creator/status/123456789",
+ "pinterest":"https://www.pinterest.com/pin/123456789/",
+}
+def fake(url,extractor,folder):
+ p=Path(folder)/"video.mp4"
+ p.write_bytes(b"\x00\x00\x00\x18ftypmp42"+b"test")
+ return p
+class API(unittest.TestCase):
+ def setUp(self):
+  app.RATE.clear()
+  self.client=TestClient(app.app)
+ def test_health(self):
+  self.assertEqual(set(self.client.get("/api/health").json()["platforms"]),set(URLS))
+ def test_five_platforms(self):
+  for platform,url in URLS.items():
+   app.RATE.clear()
+   with patch.object(app,"extract",fake):
+    r=self.client.post("/api/prepare",json={"url":url,"platform":platform,"permission":True})
+    self.assertEqual(r.status_code,200,r.text)
+    d=r.json(); download=self.client.get(d["download_path"])
+    self.assertEqual(download.status_code,200)
+    self.assertIn("video/mp4",download.headers["content-type"])
+    self.assertEqual(self.client.get(d["download_path"]).status_code,404)
+ def test_reject(self):
+  for url,platform,permission in [
+    ("https://127.0.0.1/a","",True),("https://instagram.com.attacker.test/reel/abc","",True),
+    ("https://instagram.com@attacker.test/reel/abc","",True),
+    ("https://www.instagram.com:444/reel/abc","",True),
+    ("https://www.instagram.com/creator/","",True),
+    (URLS["instagram"],"twitter",True),(URLS["instagram"],"",False)]:
+   r=self.client.post("/api/prepare",json={"url":url,"platform":platform,"permission":permission})
+   self.assertEqual(r.status_code,400,r.text)
+ def test_pages(self):
+  for page in ["/"]+["/"+p+"-video-downloader/" for p in URLS]:
+   r=self.client.get(page);self.assertEqual(r.status_code,200)
+   self.assertIn('id="permission"',r.text)
+ def test_disabled_by_default(self):
+  with patch.dict(os.environ,{"VIX_ENABLE_DOWNLOADS":"0"}),patch.object(app,"extract",side_effect=AssertionError("Extractor must not run")):
+   r=self.client.post("/api/prepare",json={"url":URLS["instagram"],"platform":"instagram","permission":True})
+   self.assertEqual(r.status_code,503)
+   self.assertFalse(self.client.get("/api/health").json()["downloads_enabled"])
+ def test_support_pages(self):
+  for path in ("about","contact","privacy-policy","terms","disclaimer","copyright","dmca"):
+   r=self.client.get("/"+path+"/")
+   self.assertEqual(r.status_code,200)
+   self.assertIn("noindex",r.text)
+   self.assertIn("info@vixrola.com",r.text)
+ def test_origin(self):
+  r=self.client.post("/api/prepare",headers={"Origin":"https://evil.example"},json={"url":URLS["instagram"],"permission":True})
+  self.assertEqual(r.status_code,403)
+if __name__=="__main__":unittest.main(verbosity=2)

@@ -36,6 +36,16 @@ class API(unittest.TestCase):
     if allowed:self.assertEqual(app.verified_duration("test.mp4"),42)
     else:
      with self.assertRaises(app.HTTPException):app.verified_duration("test.mp4")
+ def test_format_selection(self):
+  import yt_dlp
+  formats=[
+   {"format_id":"v","url":"https://example.invalid/v.mp4","ext":"mp4","vcodec":"avc1","acodec":"none","protocol":"https","height":720},
+   {"format_id":"a","url":"https://example.invalid/a.m4a","ext":"m4a","vcodec":"none","acodec":"mp4a","protocol":"https","abr":128}]
+  with yt_dlp.YoutubeDL({"quiet":True}) as ydl:
+   selector=ydl.build_format_selector(app.FORMAT_SELECTOR)
+   selected=list(selector({"formats":formats,"has_merged_format":False,"incomplete_formats":False}))
+   self.assertTrue(selected)
+   self.assertEqual({f["format_id"] for f in selected[0]["requested_formats"]},{"v","a"})
  def test_health(self):
   self.assertEqual(set(self.client.get("/api/health").json()["platforms"]),set(URLS))
  def test_five_platforms(self):

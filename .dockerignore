@@ -1,4 +1,10 @@
 __pycache__
 *.pyc
+.git
+.github
+.venv
+.env
+.env.*
 tests.py
-README-HINDI.md
+tests_frontend.mjs
+*.md

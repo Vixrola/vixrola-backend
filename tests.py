@@ -18,6 +18,10 @@ class API(unittest.TestCase):
  def setUp(self):
   app.RATE.clear()
   self.client=TestClient(app.app)
+ def test_diagnostics(self):
+  cases=[("Requested format is not available",1,False,"unsupported_format"),("video does not pass filter",0,True,"duration_or_live_filter"),("HTTP Error 403: Forbidden",1,True,"access_restricted"),("File is larger than max-filesize",0,True,"size_limit"),("HTTP Error 429",1,True,"rate_limited"),("",0,True,"no_output_file")]
+  for message,code,missing,expected in cases:
+   self.assertEqual(app.diagnostic_reason(message,code,missing),expected)
  def test_health(self):
   self.assertEqual(set(self.client.get("/api/health").json()["platforms"]),set(URLS))
  def test_five_platforms(self):

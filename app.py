@@ -163,7 +163,8 @@ def extract(url, extractor, folder):
             diagnostic.seek(max(0,os.fstat(diagnostic.fileno()).st_size-32768))
             detail=diagnostic.read(32768).decode("utf-8","replace")
         file=Path(folder)/"video.mp4"
-        if returncode!=0 or not file.is_file() or not 0<file.stat().st_size<=MAX:
+        max_downloads_hit=(returncode==101 and "maximum number of downloads reached" in detail.lower() and file.is_file())
+        if (returncode!=0 and not max_downloads_hit) or not file.is_file() or not 0<file.stat().st_size<=MAX:
             reason=diagnostic_reason(detail,returncode,missing=not file.is_file())
             LOG.warning("vixrola_extract reason=%s extractor=%s exit_code=%s",reason,extractor,returncode)
             raise HTTPException(422,{"message":"No supported MP4 was returned.","reason":reason})

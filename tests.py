@@ -85,4 +85,31 @@ class API(unittest.TestCase):
  def test_origin(self):
   r=self.client.post("/api/prepare",headers={"Origin":"https://evil.example"},json={"url":URLS["instagram"],"permission":True})
   self.assertEqual(r.status_code,403)
+ def test_extract_max_downloads_exit_101(self):
+  class FakeProc:
+   def __init__(self,cmd,stdout,stderr,env,start_new_session):
+    self.returncode=101
+    out_arg=cmd[cmd.index("--output")+1]
+    (Path(out_arg).parent/"video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42"+b"test")
+    stdout.write(b"[info] Maximum number of downloads reached, stopping due to --max-downloads\n")
+    stdout.flush()
+   def __enter__(self):return self
+   def __exit__(self,*args):return False
+   def poll(self):return self.returncode
+  with tempfile.TemporaryDirectory() as td:
+   with patch.object(app.subprocess,"Popen",FakeProc),patch.object(app,"verified_duration",return_value=12.0):
+    result=app.extract(URLS["instagram"],"Instagram",td)
+    self.assertTrue(result.is_file())
+  class FakeBadProc(FakeProc):
+   def __init__(self,cmd,stdout,stderr,env,start_new_session):
+    self.returncode=101
+    out_arg=cmd[cmd.index("--output")+1]
+    (Path(out_arg).parent/"video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42"+b"test")
+    stdout.write(b"Aborting due to filter\n")
+    stdout.flush()
+  with tempfile.TemporaryDirectory() as td:
+   with patch.object(app.subprocess,"Popen",FakeBadProc):
+    with self.assertRaises(app.HTTPException) as ctx:
+     app.extract(URLS["instagram"],"Instagram",td)
+    self.assertEqual(ctx.exception.status_code,422)
 if __name__=="__main__":unittest.main(verbosity=2)

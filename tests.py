@@ -1,4 +1,4 @@
-import unittest, tempfile, os
+import unittest, tempfile, os, json
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
@@ -22,6 +22,20 @@ class API(unittest.TestCase):
   cases=[("Requested format is not available",1,False,"unsupported_format"),("video does not pass filter",0,True,"duration_or_live_filter"),("HTTP Error 403: Forbidden",1,True,"access_restricted"),("File is larger than max-filesize",0,True,"size_limit"),("HTTP Error 429",1,True,"rate_limited"),("",0,True,"no_output_file")]
   for message,code,missing,expected in cases:
    self.assertEqual(app.diagnostic_reason(message,code,missing),expected)
+ def test_missing_duration_filter(self):
+  from yt_dlp.utils import match_filter_func
+  f=match_filter_func("!is_live & duration <=? 600")
+  self.assertIsNone(f({"id":"x","title":"x"},incomplete=False))
+  self.assertIsNotNone(f({"id":"x","title":"x","duration":601},incomplete=False))
+  self.assertIsNotNone(f({"id":"x","title":"x","duration":30,"is_live":True},incomplete=False))
+ def test_verified_duration(self):
+  from types import SimpleNamespace
+  for duration,streams,allowed in [(42,["video","audio"],True),(601,["video","audio"],False),("NaN",["video","audio"],False),(12,["video"],False)]:
+   payload={"format":{"duration":duration},"streams":[{"codec_type":t} for t in streams]}
+   with patch.object(app.subprocess,"run",return_value=SimpleNamespace(stdout=json.dumps(payload).encode())):
+    if allowed:self.assertEqual(app.verified_duration("test.mp4"),42)
+    else:
+     with self.assertRaises(app.HTTPException):app.verified_duration("test.mp4")
  def test_health(self):
   self.assertEqual(set(self.client.get("/api/health").json()["platforms"]),set(URLS))
  def test_five_platforms(self):

@@ -112,4 +112,27 @@ class API(unittest.TestCase):
     with self.assertRaises(app.HTTPException) as ctx:
      app.extract(URLS["instagram"],"Instagram",td)
     self.assertEqual(ctx.exception.status_code,422)
+ def test_facebook_share_validation_and_resolve(self):
+  for share in ("https://www.facebook.com/share/r/19h16iVpNt/","https://www.facebook.com/share/v/abc123XYZ/"):
+   name,_,norm=app.validate(share,"facebook")
+   self.assertEqual(name,"facebook")
+   self.assertTrue(norm.startswith("https://www.facebook.com/share/"))
+  from urllib.error import HTTPError
+  from email.message import Message
+  def fake_redirect(location):
+   hdrs=Message(); hdrs["Location"]=location
+   class DummyOpener:
+    def open(self,req,timeout=8):
+     raise HTTPError(req.full_url,302,"Found",hdrs,None)
+   return DummyOpener()
+  with patch.object(app,"build_opener",return_value=fake_redirect("https://www.facebook.com/reel/2350211159074810/?rdid=x")):
+   self.assertEqual(app.resolve_facebook_share("https://www.facebook.com/share/r/19h16iVpNt/"),"https://www.facebook.com/reel/2350211159074810/")
+  with patch.object(app,"build_opener",return_value=fake_redirect("https://evil.example/reel/123/")):
+   with self.assertRaises(app.HTTPException) as ctx:
+    app.resolve_facebook_share("https://www.facebook.com/share/r/19h16iVpNt/")
+   self.assertEqual(ctx.exception.status_code,400)
+  with patch.object(app,"build_opener",return_value=fake_redirect("https://www.facebook.com/share/r/loop/")):
+   with self.assertRaises(app.HTTPException) as ctx:
+    app.resolve_facebook_share("https://www.facebook.com/share/r/19h16iVpNt/")
+   self.assertEqual(ctx.exception.status_code,400)
 if __name__=="__main__":unittest.main(verbosity=2)

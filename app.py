@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager, suppress
 from collections import defaultdict, deque
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, urlencode, urlunsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request as URLRequest
+from urllib.error import HTTPError, URLError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,7 +26,7 @@ JOBS={}
 RATE=defaultdict(deque)
 PLATFORMS={
  "instagram": ({"www.instagram.com","instagram.com"}, r"/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?", "Instagram"),
- "facebook": ({"www.facebook.com","facebook.com","m.facebook.com"}, r"/(?:watch/?|reel/[0-9]+/?|[A-Za-z0-9_.-]+/videos/[0-9]+/?)", "facebook,facebook:reel"),
+ "facebook": ({"www.facebook.com","facebook.com","m.facebook.com"}, r"/(?:watch/?|reel/[0-9]+/?|share/(?:r|v)/[A-Za-z0-9]+/?|[A-Za-z0-9_.-]+/videos/[0-9]+/?)", "facebook,facebook:reel"),
  "tiktok": ({"www.tiktok.com","tiktok.com"}, r"/@[A-Za-z0-9_.-]+/video/[0-9]+/?", "TikTok"),
  "twitter": ({"www.twitter.com","twitter.com","mobile.twitter.com","www.x.com","x.com"}, r"/(?:[A-Za-z0-9_]+/status/[0-9]+/?|i/web/status/[0-9]+/?)", "twitter"),
  "pinterest": ({"www.pinterest.com","pinterest.com"}, r"/pin/[0-9]+/?", "Pinterest")
@@ -76,6 +78,34 @@ def validate(raw, expected=""):
                 query=urlencode({"v":ids[0]})
             return name,extractor,urlunsplit(("https",u.hostname,u.path,query,""))
     raise HTTPException(400,"Unsupported platform.")
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def resolve_facebook_share(url):
+    """Resolve a single HTTP redirect from facebook.com/share/{r,v}/... and re-validate."""
+    opener=build_opener(_NoRedirect)
+    req=URLRequest(url,method="HEAD",headers={"User-Agent":"Mozilla/5.0"})
+    location=""
+    try:
+        with opener.open(req,timeout=8) as resp:
+            location=resp.headers.get("Location","")
+    except HTTPError as err:
+        if err.code in (301,302,303,307,308):
+            location=err.headers.get("Location","") if err.headers else ""
+        else:
+            LOG.warning("vixrola_extract reason=share_resolve_http_%s extractor=facebook",err.code)
+            raise HTTPException(422,{"message":"Could not resolve Facebook share link.","reason":"share_resolve_failed"})
+    except (URLError,OSError,TimeoutError):
+        LOG.warning("vixrola_extract reason=share_resolve_network extractor=facebook")
+        raise HTTPException(422,{"message":"Could not resolve Facebook share link.","reason":"network_error"})
+    if not location:
+        raise HTTPException(422,{"message":"Could not resolve Facebook share link.","reason":"share_resolve_failed"})
+    _,_,resolved=validate(location,"facebook")
+    if urlsplit(resolved).path.startswith("/share/"):
+        raise HTTPException(400,"Facebook share link did not resolve to a direct video link.")
+    return resolved
 
 def clean():
     now=time.monotonic()
@@ -196,6 +226,8 @@ def prepare(body:Input,request:Request):
     folder=Path(tempfile.mkdtemp(prefix="job-",dir=ROOT))
     committed=False
     try:
+        if platform=="facebook" and urlsplit(url).path.startswith("/share/"):
+            url=resolve_facebook_share(url)
         file=extract(url,extractor,folder)
         token=secrets.token_urlsafe(24)
         with LOCK:

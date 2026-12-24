@@ -1,5 +1,5 @@
 """Single-video preview/download service. Run behind HTTPS and restricted egress."""
-import os, re, secrets, subprocess, sys, tempfile, time, threading, shutil, asyncio, signal
+import os, re, secrets, subprocess, sys, tempfile, time, threading, shutil, asyncio, signal, logging
 from contextlib import asynccontextmanager, suppress
 from collections import defaultdict, deque
 from pathlib import Path
@@ -14,6 +14,8 @@ from starlette.middleware.cors import CORSMiddleware
 BASE=Path(__file__).resolve().parent
 ROOT=Path(tempfile.mkdtemp(prefix="vixrola-media-",dir=os.environ.get("VIX_TEMP_DIR", tempfile.gettempdir())))
 MAX=50*1024*1024
+LOG=logging.getLogger("uvicorn.error")
+DIAGNOSTIC_VERSION="2026-12-24-v2"
 TTL=600
 LOCK=threading.Lock()
 SLOTS=threading.BoundedSemaphore(2)
@@ -91,9 +93,27 @@ def rate(ip):
             raise HTTPException(429,"Service is busy. Try again shortly.")
         q.append(time.monotonic())
 
+def diagnostic_reason(output, returncode, missing=False):
+    """Classify locally; never log raw extractor output, URLs, or account data."""
+    message=output.lower()
+    checks=[
+        ("access_restricted",("login required","log in","login is required","private video","not available in your country","http error 403","forbidden","captcha")),
+        ("rate_limited",("http error 429","too many requests","rate limit")),
+        ("size_limit",("larger than max-filesize","exceeds max","file is larger","maximum file size")),
+        ("duration_or_live_filter",("does not pass filter","does not pass the filter","doesn't pass filter","does not pass the match filter","filtered out","duration <= 600")),
+        ("unsupported_format",("requested format is not available","no video formats","no suitable formats","no matching formats")),
+        ("unavailable",("video unavailable","not available","no video could be found","content is not available")),
+        ("network_error",("timed out","connection reset","unable to download webpage","unable to download json","network error")),
+    ]
+    for code,patterns in checks:
+        if any(pattern in message for pattern in patterns):
+            return code
+    if missing:
+        return "no_output_file"
+    return "extractor_failed" if returncode else "unknown"
+
 def extract(url, extractor, folder):
-    # No cookies, credentials, custom proxies, impersonation, arbitrary extractor,
-    # user command flags, playlist downloading, or bypass of access restrictions.
+    # No cookies, credentials, proxies, impersonation, arbitrary extractors, user flags, or access bypass.
     dest=str(Path(folder)/"video.%(ext)s")
     cmd=[sys.executable,"-m","yt_dlp","--ignore-config","--no-playlist",
          "--use-extractors",extractor,"--max-downloads","1",
@@ -101,32 +121,40 @@ def extract(url, extractor, folder):
          "--extractor-retries","0","--max-filesize","50M",
          "--match-filters","!is_live & duration <= 600",
          "--format","best[ext=mp4][vcodec!=none][acodec!=none]",
-         "--downloader","native","--no-progress","--no-warnings","--no-mtime","--output",dest,"--",url]
+         "--downloader","native","--no-progress","--no-mtime","--no-simulate","--output",dest,"--",url]
     env={k:v for k,v in os.environ.items() if k in ("PATH","LANG","LC_ALL","SYSTEMROOT","SSL_CERT_FILE","SSL_CERT_DIR")}
     try:
-        with subprocess.Popen(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env,start_new_session=True) as proc:
-            started=time.monotonic()
-            while proc.poll() is None:
-                total=sum(p.stat().st_size for p in Path(folder).iterdir() if p.is_file())
-                if time.monotonic()-started>65 or total>MAX:
-                    os.killpg(proc.pid,signal.SIGKILL);proc.wait()
-                    raise HTTPException(422,"Video exceeded the time or size limit.")
-                time.sleep(.2)
-            if proc.returncode!=0:
-                raise HTTPException(422,"This video cannot be downloaded. It may be restricted, unavailable, or have no supported MP4 format.")
+        with tempfile.TemporaryFile() as diagnostic:
+            with subprocess.Popen(cmd,stdout=diagnostic,stderr=subprocess.STDOUT,env=env,start_new_session=True) as proc:
+                started=time.monotonic()
+                while proc.poll() is None:
+                    total=sum(p.stat().st_size for p in Path(folder).iterdir() if p.is_file())
+                    if time.monotonic()-started>65 or total>MAX or os.fstat(diagnostic.fileno()).st_size>262144:
+                        os.killpg(proc.pid,signal.SIGKILL);proc.wait()
+                        LOG.warning("vixrola_extract reason=resource_limit extractor=%s",extractor)
+                        raise HTTPException(422,"Video exceeded the time or size limit.")
+                    time.sleep(.2)
+                returncode=proc.returncode
+            diagnostic.seek(max(0,os.fstat(diagnostic.fileno()).st_size-32768))
+            detail=diagnostic.read(32768).decode("utf-8","replace")
+        file=Path(folder)/"video.mp4"
+        if returncode!=0 or not file.is_file() or not 0<file.stat().st_size<=MAX:
+            reason=diagnostic_reason(detail,returncode,missing=not file.is_file())
+            LOG.warning("vixrola_extract reason=%s extractor=%s exit_code=%s",reason,extractor,returncode)
+            raise HTTPException(422,{"message":"No supported MP4 was returned.","reason":reason})
     except OSError:
+        LOG.warning("vixrola_extract reason=engine_unavailable extractor=%s",extractor)
         raise HTTPException(503,"Download engine is unavailable.")
-    file=Path(folder)/"video.mp4"
-    if not file.is_file() or not 0<file.stat().st_size<=MAX:
-        raise HTTPException(422,"No supported video was returned.")
     with file.open("rb") as f:
         if f.read(12)[4:8]!=b"ftyp":
+            LOG.warning("vixrola_extract reason=invalid_mp4 extractor=%s",extractor)
             raise HTTPException(422,"Invalid MP4 output.")
+    LOG.info("vixrola_extract success extractor=%s bytes=%s",extractor,file.stat().st_size)
     return file
 
 @app.get("/api/health")
 def health():
-    return {"status":"ok","platforms":list(PLATFORMS),"max_mb":50,"downloads_enabled":os.environ.get("VIX_ENABLE_DOWNLOADS")=="1"}
+    return {"status":"ok","diagnostic_version":DIAGNOSTIC_VERSION,"platforms":list(PLATFORMS),"max_mb":50,"downloads_enabled":os.environ.get("VIX_ENABLE_DOWNLOADS")=="1"}
 
 @app.post("/api/prepare")
 def prepare(body:Input,request:Request):

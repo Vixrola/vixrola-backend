@@ -1,5 +1,5 @@
 """Single-video preview/download service. Run behind HTTPS and restricted egress."""
-import os, re, secrets, subprocess, sys, tempfile, time, threading, shutil, asyncio, signal, logging
+import os, re, secrets, subprocess, sys, tempfile, time, threading, shutil, asyncio, signal, logging, json, math
 from contextlib import asynccontextmanager, suppress
 from collections import defaultdict, deque
 from pathlib import Path
@@ -15,7 +15,7 @@ BASE=Path(__file__).resolve().parent
 ROOT=Path(tempfile.mkdtemp(prefix="vixrola-media-",dir=os.environ.get("VIX_TEMP_DIR", tempfile.gettempdir())))
 MAX=50*1024*1024
 LOG=logging.getLogger("uvicorn.error")
-DIAGNOSTIC_VERSION="2026-12-24-v2"
+DIAGNOSTIC_VERSION="2026-12-24-v3"
 TTL=600
 LOCK=threading.Lock()
 SLOTS=threading.BoundedSemaphore(2)
@@ -112,6 +112,30 @@ def diagnostic_reason(output, returncode, missing=False):
         return "no_output_file"
     return "extractor_failed" if returncode else "unknown"
 
+def verified_duration(file):
+    """The platform may omit duration. Enforce limit on actual downloaded media."""
+    try:
+        check=subprocess.run(["ffprobe","-v","error","-protocol_whitelist","file,pipe",
+            "-show_entries","format=duration:stream=codec_type,duration",
+            "-of","json","-i",str(file)],capture_output=True,timeout=8,check=True)
+        result=json.loads(check.stdout)
+        duration=float(result["format"]["duration"])
+        if not math.isfinite(duration) or not 0<duration<=600:
+            raise ValueError("duration out of range")
+        types={item.get("codec_type") for item in result.get("streams",[])}
+        if not {"video","audio"}.issubset(types):
+            raise ValueError("missing video or audio")
+        for stream in result["streams"]:
+            value=stream.get("duration")
+            if value not in (None,"N/A"):
+                length=float(value)
+                if not math.isfinite(length) or length<0 or length>600:
+                    raise ValueError("stream duration out of range")
+        return duration
+    except (OSError,subprocess.SubprocessError,ValueError,KeyError,TypeError):
+        LOG.warning("vixrola_extract reason=media_verification_failed")
+        raise HTTPException(422,{"message":"Video duration or format could not be verified within the supported limits.","reason":"media_verification_failed"})
+
 def extract(url, extractor, folder):
     # No cookies, credentials, proxies, impersonation, arbitrary extractors, user flags, or access bypass.
     dest=str(Path(folder)/"video.%(ext)s")
@@ -119,7 +143,7 @@ def extract(url, extractor, folder):
          "--use-extractors",extractor,"--max-downloads","1",
          "--socket-timeout","8","--retries","0","--fragment-retries","0",
          "--extractor-retries","0","--max-filesize","50M",
-         "--match-filters","!is_live & duration <= 600",
+         "--match-filters","!is_live & duration <=? 600",
          "--format","best[ext=mp4][vcodec!=none][acodec!=none]",
          "--downloader","native","--no-progress","--no-mtime","--no-simulate","--output",dest,"--",url]
     env={k:v for k,v in os.environ.items() if k in ("PATH","LANG","LC_ALL","SYSTEMROOT","SSL_CERT_FILE","SSL_CERT_DIR")}
@@ -149,7 +173,8 @@ def extract(url, extractor, folder):
         if f.read(12)[4:8]!=b"ftyp":
             LOG.warning("vixrola_extract reason=invalid_mp4 extractor=%s",extractor)
             raise HTTPException(422,"Invalid MP4 output.")
-    LOG.info("vixrola_extract success extractor=%s bytes=%s",extractor,file.stat().st_size)
+    duration=verified_duration(file)
+    LOG.info("vixrola_extract success extractor=%s bytes=%s duration=%s",extractor,file.stat().st_size,duration)
     return file
 
 @app.get("/api/health")

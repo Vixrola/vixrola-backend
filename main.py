@@ -162,7 +162,7 @@ def download_video(payload: DownloadRequest):
     opts.update(
         {
             "outtmpl": output_template,
-            "format": payload.format_id or "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": payload.format_id or "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best/bestvideo[ext=mp4]/bestvideo",
             "merge_output_format": "mp4",
         }
     )

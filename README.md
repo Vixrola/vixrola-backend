@@ -40,4 +40,6 @@ gcloud run deploy vixrola-backend \
 ## Environment Variables
 
 - `ALLOWED_ORIGINS` — Comma-separated CORS origins (default: `*`)
+- `INFO_RATE_LIMIT` — Rate limit for `POST /api/info` (default: `20/minute`)
+- `DOWNLOAD_RATE_LIMIT` — Rate limit for `POST /api/download` (default: `10/minute`)
 - `PORT` — Server port (default: `8080`)

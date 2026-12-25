@@ -5,17 +5,35 @@ import tempfile
 from urllib.parse import urlparse
 
 import yt_dlp
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, HttpUrl
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from starlette.background import BackgroundTask
+
+
+def get_client_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return get_remote_address(request)
+
+
+INFO_RATE_LIMIT = os.getenv("INFO_RATE_LIMIT", "20/minute").strip()
+DOWNLOAD_RATE_LIMIT = os.getenv("DOWNLOAD_RATE_LIMIT", "10/minute").strip()
+
+limiter = Limiter(key_func=get_client_ip)
 
 app = FastAPI(
     title="Vixrola Backend API",
     description="Social media video downloader API for Instagram, Facebook, Pinterest, Twitter/X, and TikTok.",
     version="1.0.0",
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Configure CORS via ALLOWED_ORIGINS env var (comma-separated) or default to "*"
 raw_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
@@ -86,7 +104,8 @@ def health():
 
 
 @app.post("/api/info")
-def get_video_info(payload: VideoRequest):
+@limiter.limit(INFO_RATE_LIMIT)
+def get_video_info(request: Request, payload: VideoRequest):
     url = str(payload.url)
     platform = detect_platform(url)
 
@@ -151,7 +170,8 @@ def get_video_info(payload: VideoRequest):
 
 
 @app.post("/api/download")
-def download_video(payload: DownloadRequest):
+@limiter.limit(DOWNLOAD_RATE_LIMIT)
+def download_video(request: Request, payload: DownloadRequest):
     url = str(payload.url)
     platform = detect_platform(url)
 

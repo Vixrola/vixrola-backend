@@ -46,6 +46,11 @@ class API(unittest.TestCase):
    selected=list(selector({"formats":formats,"has_merged_format":False,"incomplete_formats":False}))
    self.assertTrue(selected)
    self.assertEqual({f["format_id"] for f in selected[0]["requested_formats"]},{"v","a"})
+   pin_formats=[
+    {"format_id":"hls","url":"https://example.invalid/p.m3u8","ext":"mp4","vcodec":"avc1","acodec":"mp4a","protocol":"m3u8","height":720},
+    {"format_id":"direct","url":"https://example.invalid/p.mp4","ext":"mp4","vcodec":"unknown","acodec":"unknown","protocol":"https","height":720}]
+   pin_selected=list(selector({"formats":pin_formats,"has_merged_format":True,"incomplete_formats":False}))
+   self.assertEqual(pin_selected[0]["format_id"],"direct")
  def test_health(self):
   self.assertEqual(set(self.client.get("/api/health").json()["platforms"]),set(URLS))
  def test_five_platforms(self):
